@@ -2129,15 +2129,16 @@ void pread_disk_io::thread_fun(aux::disk_io_thread_pool& pool
 	aux::set_thread_name(isHashThread ? "lt-hash" : "lt-disk");
 
 #if defined(__linux__)
-	// Let hashing/disk threads float over the whole process affinity mask and
-	// let the OS balance them. With taskset single-core masks this collapses
-	// to that core. The network threads are spread round-robin (see session.cpp).
+	// Let hashing/disk threads float over the whole *process* affinity mask.
+	// NOTE: use getpid(), not 0: these threads are spawned by the (pinned)
+	// network threads, so sched_getaffinity(0) would return the inherited
+	// single-core mask instead of the process mask.
 	{
 		cpu_set_t set;
 		CPU_ZERO(&set);
 		cpu_set_t procMask;
 		CPU_ZERO(&procMask);
-		if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
+		if (sched_getaffinity(getpid(), sizeof(procMask), &procMask) == 0)
 			set = procMask;
 		else
 			CPU_SET(0, &set);

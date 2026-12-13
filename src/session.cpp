@@ -312,7 +312,9 @@ namespace {
 					CPU_ZERO(&procMask);
 					int cpus[CPU_SETSIZE];
 					int ncpu = 0;
-					if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
+					// NOTE: getpid(), not 0: at this point the thread still
+					// carries its creator's mask; we want the process mask.
+					if (sched_getaffinity(getpid(), sizeof(procMask), &procMask) == 0)
 					{
 						for (int i = 0; i < CPU_SETSIZE && ncpu < CPU_SETSIZE; ++i)
 						{
