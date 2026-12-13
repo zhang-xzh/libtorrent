@@ -22,6 +22,12 @@ see LICENSE file.
 #include "libtorrent/pread_disk_io.hpp"
 #include "libtorrent/aux_/platform_util.hpp"
 
+#if defined(__linux__)
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <sched.h>
+#endif
+
 namespace libtorrent {
 
 namespace {
@@ -295,6 +301,32 @@ namespace {
 			m_thread = std::make_shared<std::thread>([=]
 			{
 				aux::set_thread_name("libtorrent-network-thread");
+#if defined(__linux__)
+				// Shard-aware pinning: take the process affinity mask (set
+				// with taskset, one core per qB shard) and pin this
+				// single-threaded network / main loop to the lowest CPU in
+				// the mask, so N shards spread over N cores.
+				{
+					cpu_set_t procMask;
+					CPU_ZERO(&procMask);
+					int firstCpu = 0;
+					if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
+					{
+						for (int i = 0; i < CPU_SETSIZE; ++i)
+						{
+							if (CPU_ISSET(i, &procMask))
+							{
+								firstCpu = i;
+								break;
+							}
+						}
+					}
+					cpu_set_t cpuSet;
+					CPU_ZERO(&cpuSet);
+					CPU_SET(firstCpu, &cpuSet);
+					pthread_setaffinity_np(pthread_self(), sizeof(cpuSet), &cpuSet);
+				}
+#endif
 				s->run();
 			});
 		}
