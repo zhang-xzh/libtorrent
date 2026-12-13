@@ -2129,42 +2129,18 @@ void pread_disk_io::thread_fun(aux::disk_io_thread_pool& pool
 	aux::set_thread_name(isHashThread ? "lt-hash" : "lt-disk");
 
 #if defined(__linux__)
-	// Shard-aware pinning: derive from the process affinity mask (set with
-	// taskset). Convention: the lowest CPU in the mask belongs to the network
-	// thread; hash threads take the rest (or everything on a single-core
-	// mask); disk threads take the upper half of the mask.
+	// Let hashing/disk threads float over the whole process affinity mask and
+	// let the OS balance them. With taskset single-core masks this collapses
+	// to that core. The network threads are spread round-robin (see session.cpp).
 	{
-		cpu_set_t procMask;
-		CPU_ZERO(&procMask);
-		int cpus[CPU_SETSIZE];
-		int ncpu = 0;
-		if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
-		{
-			for (int i = 0; i < CPU_SETSIZE && ncpu < CPU_SETSIZE; ++i)
-			{
-				if (CPU_ISSET(i, &procMask))
-					cpus[ncpu++] = i;
-			}
-		}
-		if (ncpu == 0)
-		{
-			cpus[0] = 0;
-			ncpu = 1;
-		}
 		cpu_set_t set;
 		CPU_ZERO(&set);
-		if (isHashThread)
-		{
-			// all but the network CPU; everything on a single-core mask
-			for (int i = (ncpu > 1 ? 1 : 0); i < ncpu; ++i)
-				CPU_SET(cpus[i], &set);
-		}
+		cpu_set_t procMask;
+		CPU_ZERO(&procMask);
+		if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
+			set = procMask;
 		else
-		{
-			// upper half of the mask; everything on a single-core mask
-			for (int i = (ncpu > 1 ? (ncpu / 2) : 0); i < ncpu; ++i)
-				CPU_SET(cpus[i], &set);
-		}
+			CPU_SET(0, &set);
 		pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 	}
 #endif

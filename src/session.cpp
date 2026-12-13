@@ -24,6 +24,7 @@ see LICENSE file.
 
 #if defined(__linux__)
 #define _GNU_SOURCE
+#include <atomic>
 #include <pthread.h>
 #include <sched.h>
 #endif
@@ -302,28 +303,33 @@ namespace {
 			{
 				aux::set_thread_name("libtorrent-network-thread");
 #if defined(__linux__)
-				// Shard-aware pinning: take the process affinity mask (set
-				// with taskset, one core per qB shard) and pin this
-				// single-threaded network / main loop to the lowest CPU in
-				// the mask, so N shards spread over N cores.
+				// Multi-session build (single process, N sessions): spread the
+				// single-threaded network loops across the process affinity
+				// mask in round-robin order, so each session owns a core.
+				// With taskset single-core masks this collapses to that core.
 				{
 					cpu_set_t procMask;
 					CPU_ZERO(&procMask);
-					int firstCpu = 0;
+					int cpus[CPU_SETSIZE];
+					int ncpu = 0;
 					if (sched_getaffinity(0, sizeof(procMask), &procMask) == 0)
 					{
-						for (int i = 0; i < CPU_SETSIZE; ++i)
+						for (int i = 0; i < CPU_SETSIZE && ncpu < CPU_SETSIZE; ++i)
 						{
 							if (CPU_ISSET(i, &procMask))
-							{
-								firstCpu = i;
-								break;
-							}
+								cpus[ncpu++] = i;
 						}
 					}
+					if (ncpu == 0)
+					{
+						cpus[0] = 0;
+						ncpu = 1;
+					}
+					static std::atomic<int> nextNetCpu{0};
+					int const cpu = cpus[nextNetCpu.fetch_add(1, std::memory_order_relaxed) % ncpu];
 					cpu_set_t cpuSet;
 					CPU_ZERO(&cpuSet);
-					CPU_SET(firstCpu, &cpuSet);
+					CPU_SET(cpu, &cpuSet);
 					pthread_setaffinity_np(pthread_self(), sizeof(cpuSet), &cpuSet);
 				}
 #endif

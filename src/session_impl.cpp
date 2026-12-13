@@ -74,6 +74,10 @@ see LICENSE file.
 #include "libtorrent/natpmp.hpp"
 #include "libtorrent/aux_/lsd.hpp"
 #include "libtorrent/aux_/instantiate_connection.hpp"
+
+#if defined(__linux__)
+#include <sys/socket.h>
+#endif
 #include "libtorrent/peer_info.hpp"
 #include "libtorrent/aux_/random.hpp"
 #include "libtorrent/magnet_uri.hpp"
@@ -271,6 +275,23 @@ namespace boost {
 #endif
 
 namespace libtorrent::aux {
+
+#if defined(__linux__) && defined(SO_REUSEPORT)
+// ASIO-compatible socket option for SO_REUSEPORT (no portable wrapper exists).
+// Lets all sub-session listen sockets share one external port.
+struct reuse_port_option
+{
+	template <typename Protocol>
+	int level(Protocol const&) const { return SOL_SOCKET; }
+	template <typename Protocol>
+	int name(Protocol const&) const { return SO_REUSEPORT; }
+	template <typename Protocol>
+	int const* data(Protocol const&) const { return &m_value; }
+	template <typename Protocol>
+	std::size_t size(Protocol const&) const { return sizeof(m_value); }
+	int m_value = 1;
+};
+#endif
 
 #if defined TORRENT_ASIO_DEBUGGING
 	std::map<std::string, async_t> _async_ops;
@@ -1974,6 +1995,16 @@ retry:
 				// this is best-effort. ignore errors
 				error_code err;
 				ret->sock->set_option(tcp::acceptor::reuse_address(true), err);
+#if defined(__linux__) && defined(SO_REUSEPORT)
+				// Multi-session single-process design: all sessions share one
+				// external listen port. SO_REUSEPORT lets every session bind
+				// it; the kernel balances incoming connections across them.
+				// Best-effort: without it the first session still works.
+				{
+					int const one = 1;
+					::setsockopt(ret->sock->native_handle(), SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+				}
+#endif
 #ifndef TORRENT_DISABLE_LOGGING
 				if (err && should_log())
 				{
@@ -2138,6 +2169,15 @@ retry:
 
 			ret->udp_sock = std::make_shared<session_udp_socket>(m_io_context, ret);
 			ret->udp_sock->sock.open(udp_bind_ep.protocol(), ec);
+#if defined(__linux__) && defined(SO_REUSEPORT)
+			// Same as TCP above: share one external UDP port across all
+			// sessions in the process (DHT/uTP). Best-effort, ignore errors.
+			if (!ec)
+			{
+				error_code ignore_ec;
+				ret->udp_sock->sock.set_option(reuse_port_option(), ignore_ec);
+			}
+#endif
 			if (ec)
 			{
 #ifndef TORRENT_DISABLE_LOGGING
